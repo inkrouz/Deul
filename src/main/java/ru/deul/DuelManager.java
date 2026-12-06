@@ -4,6 +4,7 @@ import cn.nukkit.Player;
 import cn.nukkit.Server;
 import cn.nukkit.event.player.PlayerTeleportEvent;
 import cn.nukkit.level.Level;
+import cn.nukkit.item.Item;
 import cn.nukkit.level.Location;
 import cn.nukkit.scheduler.Task;
 import cn.nukkit.utils.Config;
@@ -484,6 +485,51 @@ public class DuelManager {
         return "§eДуэль начнётся через §f" + Math.max(1, d.countdown) + " §eсек";
     }
 
+    private static String fmt(long sec) {
+        return String.format("%02d:%02d", sec / 60, sec % 60);
+    }
+
+    /** Показывает/обновляет босс-бар обоим дуэлянтам. */
+    private void showBar(Duel d, String text, int pct) {
+        pct = Math.max(1, Math.min(100, pct));
+        for (UUID u : new UUID[]{d.a, d.b}) {
+            Player p = pl(u);
+            if (p == null || !p.isOnline()) continue;
+            Long id = d.bars.get(u);
+            if (id == null) d.bars.put(u, p.createBossBar(text, pct));
+            else p.updateBossBar(text, pct, id);
+        }
+    }
+
+    private boolean lootMode(Duel d) {
+        return d.kit == null && cfg().getBoolean("settings.own-gear-loot", true);
+    }
+
+    /** Свой лут: проигравший теряет всё снаряжение, оно падает на арене. */
+    private void dropLoot(Player loser) {
+        try {
+            Level lv = loser.getLevel();
+            List<Item> all = new ArrayList<>();
+            for (Item it : loser.getInventory().getContents().values()) if (!ItemData.isEmpty(it)) all.add(it.clone());
+            for (Item it : loser.getInventory().getArmorContents()) if (!ItemData.isEmpty(it)) all.add(it.clone());
+            Item off = loser.getOffhandInventory().getItem(0);
+            if (!ItemData.isEmpty(off)) all.add(off.clone());
+            loser.getInventory().clearAll();
+            loser.getInventory().setArmorContents(new Item[]{Item.get(0), Item.get(0), Item.get(0), Item.get(0)});
+            loser.getOffhandInventory().setItem(0, Item.get(0));
+            loser.getInventory().sendContents(loser);
+            loser.getInventory().sendArmorContents(loser);
+            for (Item it : all) lv.dropItem(loser, it);
+        } catch (Throwable t) {
+            plugin.getLogger().warning("Не удалось выбросить лут: " + t);
+        }
+    }
+
+    public boolean isLoser(Player p) {
+        Duel d = getDuel(p);
+        return d != null && d.state == Duel.State.ENDING && d.winner != null && !d.winner.equals(p.getUniqueId());
+    }
+
     private void updateBars(Duel d) {
         String text = barText(d);
         int pct = Math.max(1, Math.min(100, d.total <= 0 ? 100 : d.countdown * 100 / d.total));
@@ -563,6 +609,7 @@ public class DuelManager {
                         removeBars(d);
                         d.state = Duel.State.ACTIVE;
                         d.startMillis = System.currentTimeMillis();
+                        showBar(d, "§7Дуэль: §f00:00", 100);
                         for (Player p : new Player[]{a, b}) {
                             if (p != null) {
                                 p.setImmobile(false);
@@ -582,12 +629,14 @@ public class DuelManager {
                     if (max > 0 && el >= max) {
                         end(d, null, "Время вышло — ничья.");
                     } else {
-                        String t = String.format("%02d:%02d", el / 60, el % 60);
-                        for (Player p : new Player[]{a, b}) if (p != null) p.sendPopup("§7" + t);
+                        int pct = max > 0 ? (int) ((max - el) * 100 / max) : 100;
+                        showBar(d, "§7Дуэль: §f" + fmt(el), pct);
                     }
                     break;
                 }
                 case ENDING:
+                    showBar(d, "§aСбор лута: §f" + fmt(Math.max(0, d.endLeft)) + " §8| §e/duel leave §7— выйти",
+                            d.endTotal <= 0 ? 100 : d.endLeft * 100 / d.endTotal);
                     if (--d.endLeft <= 0) finish(d, false);
                     break;
                 default:
@@ -603,7 +652,12 @@ public class DuelManager {
         removeBars(d);
         d.state = Duel.State.ENDING;
         d.winner = winner;
-        d.endLeft = Math.max(1, cfg().getInt("settings.end-delay", 3));
+        d.endLeft = Math.max(1, cfg().getInt("settings.loot-seconds", 90));
+        d.endTotal = d.endLeft;
+        if (winner != null && lootMode(d)) {
+            Player loser = pl(d.other(winner));
+            if (loser != null) dropLoot(loser);
+        }
         getMode(d.modeId).onEnd(d, winner);
         plugin.getServer().getPluginManager().callEvent(new DuelEndEvent(d, winner));
         for (UUID u : new UUID[]{d.a, d.b}) {
@@ -646,6 +700,16 @@ public class DuelManager {
             end(d, d.other(p.getUniqueId()), p.getName() + " сдался");
         }
         if (quitting) restore(p, d);
+        else leaveEnded(p, d);
+    }
+
+    /** /duel leave после боя (или сдача): игрок выходит сразу, второй остаётся собирать лут. */
+    private void leaveEnded(Player p, Duel d) {
+        if (d.snapshots.containsKey(p.getUniqueId())) restore(p, d);
+        else byPlayer.remove(p.getUniqueId());
+        Long id = d.bars.remove(p.getUniqueId());
+        if (id != null) p.removeBossBar(id);
+        if (!byPlayer.containsKey(d.a) && !byPlayer.containsKey(d.b)) finish(d, false);
     }
 
     private void restore(Player p, Duel d) {
@@ -655,7 +719,8 @@ public class DuelManager {
         p.removeAllEffects();
         p.setHealth(p.getMaxHealth());
         feed(p);
-        boolean restoreInv = d.kit != null || cfg().getBoolean("settings.restore-own-gear", true);
+        boolean restoreInv = d.kit != null
+                || (!(lootMode(d) && d.winner != null) && cfg().getBoolean("settings.restore-own-gear", true));
         if (s != null) {
             if (restoreInv) s.restoreInventory(p);
             p.setGamemode(s.gamemode);

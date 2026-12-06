@@ -20,6 +20,7 @@ public class DuelMenus {
         String kit;
         UUID from;
         FakeInventory inv;
+        String sig = "";
     }
 
     private static final int[] KIT_SLOTS = {10, 11, 12, 13, 14, 15, 16, 19, 20, 21, 22, 23, 24, 25, 28, 29, 30, 31, 32, 33, 34};
@@ -92,6 +93,7 @@ public class DuelMenus {
         FakeInventory inv = new FakeInventory(title("kits-title", "§8Дуэли: выбери кит"), true, true);
         State st = track(p, Type.KITS, null, null, inv);
         fillKits(p, st);
+        st.sig = signature(p, st);
         inv.openFor(p);
     }
 
@@ -129,6 +131,7 @@ public class DuelMenus {
         FakeInventory inv = new FakeInventory(title("queue-title", "§8Очередь: ") + kitName, true, true);
         State st = track(p, Type.QUEUE, kitName, null, inv);
         fillQueue(p, st);
+        st.sig = signature(p, st);
         inv.openFor(p);
     }
 
@@ -225,6 +228,9 @@ public class DuelMenus {
             }
             if (!st.inv.isOpenBy(p)) continue;
             try {
+                String sig = signature(p, st);
+                if (sig.equals(st.sig)) continue;   // ничего не изменилось — не трогаем окно (без мерцания)
+                st.sig = sig;
                 switch (st.type) {
                     case KITS: fillKits(p, st); break;
                     case QUEUE: fillQueue(p, st); break;
@@ -242,6 +248,23 @@ public class DuelMenus {
                 plugin.getLogger().warning("Обновление меню дуэлей: " + t);
             }
         }
+    }
+
+    private String signature(Player p, State st) {
+        StringBuilder sb = new StringBuilder();
+        switch (st.type) {
+            case KITS:
+                for (Kit k : plugin.getKits().all()) sb.append(k.name).append(':').append(dm().queueCount(k.name, p)).append(';');
+                break;
+            case QUEUE:
+                for (Player q : dm().kitQueue(st.kit, p)) sb.append(q.getName()).append(',');
+                sb.append('|');
+                for (DuelManager.Request r : dm().getRequests(p)) sb.append(r.fromName).append(':').append(r.kit).append(',');
+                break;
+            default:
+                sb.append(dm().getRequestFrom(p, st.from) != null);
+        }
+        return sb.toString();
     }
 
     public void forget(Player p) {

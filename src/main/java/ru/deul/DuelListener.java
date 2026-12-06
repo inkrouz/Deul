@@ -12,6 +12,7 @@ import cn.nukkit.event.block.BlockPlaceEvent;
 import cn.nukkit.event.block.BlockSpreadEvent;
 import cn.nukkit.event.entity.EntityDamageEvent;
 import cn.nukkit.event.entity.EntityExplodeEvent;
+import cn.nukkit.event.inventory.InventoryPickupItemEvent;
 import cn.nukkit.event.inventory.InventoryTransactionEvent;
 import cn.nukkit.inventory.transaction.action.InventoryAction;
 import cn.nukkit.inventory.transaction.action.SlotChangeAction;
@@ -142,6 +143,16 @@ public class DuelListener implements Listener {
         plugin.getDuels().end(d, d.other(p.getUniqueId()), p.getName() + " повержен");
     }
 
+    /** Проигравший не подбирает лут (в режиме своей экипировки). */
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onPickup(InventoryPickupItemEvent e) {
+        if (e.getInventory() == null || !(e.getInventory().getHolder() instanceof Player)) return;
+        Player p = (Player) e.getInventory().getHolder();
+        Duel d = plugin.getDuels().getDuel(p);
+        if (d == null || d.kit != null) return;
+        if (plugin.getDuels().isLoser(p)) e.setCancelled();
+    }
+
     /** Меню дуэлей: предметы вынуть нельзя, клик по слоту = нажатие кнопки. */
     @EventHandler
     public void onTx(InventoryTransactionEvent e) {
@@ -153,7 +164,13 @@ public class DuelListener implements Listener {
                 if (fi.isLocked(sca.getSlot())) {
                     e.setCancelled(true);
                     final int slot = sca.getSlot();
-                    plugin.getServer().getScheduler().scheduleDelayedTask(plugin, () -> fi.click(p, slot), 1);
+                    plugin.getServer().getScheduler().scheduleDelayedTask(plugin, () -> {
+                        fi.click(p, slot);
+                        if (p.isOnline() && fi.isOpenBy(p)) {
+                            fi.sendContents(p);
+                            p.getInventory().sendContents(p);
+                        }
+                    }, 1);
                     return;
                 }
             }

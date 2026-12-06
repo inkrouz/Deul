@@ -24,6 +24,7 @@ public class Duel {
     public boolean mapReady;         // копия карты создана и загружена
     public long createdMillis;
     public int endLeft;
+    public int endTotal;
     public long startMillis;
     public boolean aborted;
     public UUID winner;

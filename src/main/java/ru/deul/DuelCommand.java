@@ -34,7 +34,7 @@ public class DuelCommand {
                 "/duel <игрок> — вызвать на дуэль (каждый со своей экипировкой)",
                 "/duel kit — меню китов: очередь, вызовы, принять / отказать",
                 "/duel accept [ник] | deny [ник] — принять / отклонить вызов",
-                "/duel queue [кит|own] — поиск дуэли, /duel leave — выйти / сдаться",
+                "/duel queue [кит|own] — поиск дуэли; /duel leave — выйти из очереди / сдаться / выйти после боя",
         };
         for (String x : h) s.sendMessage("§e" + x);
         if (isAdmin(s)) {
@@ -214,6 +214,16 @@ public class DuelCommand {
         }
     }
 
+    /** Имя из аргументов с индекса from (с пробелами). */
+    private static String joinName(String[] a, int from) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = from; i < a.length; i++) {
+            if (sb.length() > 0) sb.append(' ');
+            sb.append(a[i]);
+        }
+        return sb.toString().trim();
+    }
+
     private boolean kit(CommandSender s, String[] a) {
         // /duel kit — меню для всех игроков
         if (a.length < 2) {
@@ -231,15 +241,17 @@ public class DuelCommand {
             }
             case "save": {
                 if (!(s instanceof Player)) return true;
-                if (a.length < 3) { err(s, "/duel kit save <имя>"); return true; }
-                if (!a[2].matches("[A-Za-z0-9_-]+")) { err(s, "Имя: латиница, цифры, _ и -"); return true; }
-                Kit k = km.saveFrom(a[2], (Player) s);
+                String name = joinName(a, 2);
+                if (name.isEmpty()) { err(s, "/duel kit save <имя> (можно по-русски и с пробелами)"); return true; }
+                if (!name.matches("[\\p{L}\\p{N}_ -]{1,24}")) { err(s, "Имя: буквы (в т.ч. русские), цифры, пробел, _ и - (до 24 символов)"); return true; }
+                Kit k = km.saveFrom(name, (Player) s);
                 ok(s, "Кит " + k.name + " сохранён (предметов: " + k.items.size() + ", с броней и левой рукой).");
                 return true;
             }
             case "delete": {
-                if (a.length < 3) { err(s, "/duel kit delete <имя>"); return true; }
-                if (km.delete(a[2])) ok(s, "Кит удалён."); else err(s, "Кит не найден.");
+                String name = joinName(a, 2);
+                if (name.isEmpty()) { err(s, "/duel kit delete <имя>"); return true; }
+                if (km.delete(name)) ok(s, "Кит удалён."); else err(s, "Кит не найден.");
                 return true;
             }
             default:

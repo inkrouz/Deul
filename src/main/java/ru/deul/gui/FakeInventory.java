@@ -116,7 +116,12 @@ public class FakeInventory extends ContainerInventory {
         Long last = LAST_CLICK.get(p.getUniqueId());
         if (last != null && now - last < 250) return;
         LAST_CLICK.put(p.getUniqueId(), now);
-        h.accept(p);
+        try {
+            h.accept(p);
+        } catch (Throwable t) {
+            log("ошибка кнопки меню (слот " + slot + "): " + t);
+            t.printStackTrace();
+        }
     }
 
     // ================= служебное =================
