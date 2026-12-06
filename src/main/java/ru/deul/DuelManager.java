@@ -31,7 +31,8 @@ public class DuelManager {
     private final Map<UUID, Duel> byPlayer = new HashMap<>();
     private final Map<String, Duel> duels = new LinkedHashMap<>();
     private final Map<String, DuelMode> modes = new LinkedHashMap<>();
-    private final Map<UUID, Request> requests = new HashMap<>();
+    private final Map<UUID, LinkedHashMap<UUID, Request>> requests = new HashMap<>();   // кому -> (от кого -> вызов)
+    private final LinkedHashMap<UUID, String> kitQueue = new LinkedHashMap<>();          // игрок -> кит, на котором он ждёт вызова
     private final LinkedHashMap<UUID, QueueEntry> queue = new LinkedHashMap<>();
     private final Random rnd = new Random();
     private int counter = 0;
@@ -121,34 +122,62 @@ public class DuelManager {
         if (kit != null && plugin.getKits().get(kit) == null) return "Кит не найден: " + kit;
         if (arena != null && plugin.getArenas().get(arena) == null) return "Арена не найдена: " + arena;
         if (plugin.getArenas().ready().isEmpty()) return "Нет готовых арен.";
+        int timeout = cfg().getInt("settings.request-timeout", 30);
         Request r = new Request();
         r.from = from.getUniqueId();
         r.fromName = from.getName();
         r.arena = arena;
         r.kit = kit;
         r.mode = mode;
-        r.expires = System.currentTimeMillis() + cfg().getInt("settings.request-timeout", 30) * 1000L;
-        requests.put(to.getUniqueId(), r);
+        r.expires = System.currentTimeMillis() + timeout * 1000L;
+        requests.computeIfAbsent(to.getUniqueId(), k -> new LinkedHashMap<>()).put(from.getUniqueId(), r);
         to.sendMessage("§6[Дуэль] §e" + from.getName() + " §7вызывает тебя на дуэль. Экипировка: §f"
                 + (kit == null ? "своя" : kit) + "§7.");
-        to.sendMessage("§6[Дуэль] §a/duel accept §7— принять, §c/duel deny §7— отклонить §8(" + cfg().getInt("settings.request-timeout", 30) + " сек)");
+        to.sendMessage("§6[Дуэль] §a/duel accept " + from.getName() + " §7— принять, §c/duel deny " + from.getName()
+                + " §7— отклонить §8(" + timeout + " сек)");
+        if (kit != null) to.sendMessage("§6[Дуэль] §7Или открой меню: §f/duel kit");
         return null;
     }
 
-    public Request getRequest(Player to) {
-        Request r = requests.get(to.getUniqueId());
-        if (r != null && r.expires < System.currentTimeMillis()) {
-            requests.remove(to.getUniqueId());
-            return null;
+    /** Актуальные входящие вызовы (старые → новые), просроченные удаляются. */
+    public List<Request> getRequests(Player to) {
+        LinkedHashMap<UUID, Request> m = requests.get(to.getUniqueId());
+        List<Request> out = new ArrayList<>();
+        if (m == null) return out;
+        long now = System.currentTimeMillis();
+        for (Iterator<Request> it = m.values().iterator(); it.hasNext(); ) {
+            Request r = it.next();
+            Player f = pl(r.from);
+            if (r.expires < now || f == null || !f.isOnline() || inDuel(f)) it.remove();
+            else out.add(r);
         }
-        return r;
+        if (m.isEmpty()) requests.remove(to.getUniqueId());
+        return out;
+    }
+
+    public Request getRequestFrom(Player to, UUID from) {
+        for (Request r : getRequests(to)) if (r.from.equals(from)) return r;
+        return null;
+    }
+
+    /** Последний входящий вызов. */
+    public Request getRequest(Player to) {
+        List<Request> l = getRequests(to);
+        return l.isEmpty() ? null : l.get(l.size() - 1);
     }
 
     public String accept(Player to) {
         Request r = getRequest(to);
         if (r == null) return "Нет активных вызовов.";
-        requests.remove(to.getUniqueId());
-        Player from = srv().getPlayer(r.fromName);
+        return acceptFrom(to, r.from);
+    }
+
+    public String acceptFrom(Player to, UUID fromId) {
+        Request r = getRequestFrom(to, fromId);
+        if (r == null) return "Вызов уже недействителен.";
+        LinkedHashMap<UUID, Request> m = requests.get(to.getUniqueId());
+        if (m != null) m.remove(fromId);
+        Player from = pl(r.from);
         if (from == null || !from.isOnline()) return "Игрок вышел.";
         Arena arena = r.arena == null ? null : plugin.getArenas().get(r.arena);
         Kit kit = r.kit == null ? null : plugin.getKits().get(r.kit);
@@ -156,11 +185,26 @@ public class DuelManager {
     }
 
     public void deny(Player to) {
-        Request r = requests.remove(to.getUniqueId());
+        Request r = getRequest(to);
+        if (r != null) denyFrom(to, r.from);
+    }
+
+    public void denyFrom(Player to, UUID fromId) {
+        LinkedHashMap<UUID, Request> m = requests.get(to.getUniqueId());
+        Request r = m == null ? null : m.remove(fromId);
+        if (m != null && m.isEmpty()) requests.remove(to.getUniqueId());
         if (r == null) return;
-        Player from = srv().getPlayer(r.fromName);
+        Player from = pl(r.from);
         if (from != null) from.sendMessage("§6[Дуэль] §c" + to.getName() + " отклонил вызов.");
         to.sendMessage("§6[Дуэль] §7Вызов отклонён.");
+    }
+
+    private void removeRequestsFrom(UUID from) {
+        for (Iterator<LinkedHashMap<UUID, Request>> it = requests.values().iterator(); it.hasNext(); ) {
+            LinkedHashMap<UUID, Request> m = it.next();
+            m.remove(from);
+            if (m.isEmpty()) it.remove();
+        }
     }
 
     // ===================== очередь =====================
@@ -191,7 +235,45 @@ public class DuelManager {
     }
 
     public boolean leaveQueue(Player p) {
-        return queue.remove(p.getUniqueId()) != null;
+        boolean a = queue.remove(p.getUniqueId()) != null;
+        boolean b = kitQueue.remove(p.getUniqueId()) != null;
+        return a || b;
+    }
+
+    // ----- очередь на кит (меню /duel kit) -----
+
+    public String joinKitQueue(Player p, String kit) {
+        if (inDuel(p)) return "Ты уже в дуэли.";
+        Kit k = plugin.getKits().get(kit);
+        if (k == null) return "Кит не найден: " + kit;
+        kitQueue.remove(p.getUniqueId());
+        kitQueue.put(p.getUniqueId(), k.name);
+        return null;
+    }
+
+    private boolean validQueued(Map.Entry<UUID, String> e) {
+        Player o = pl(e.getKey());
+        return o != null && o.isOnline() && !inDuel(o);
+    }
+
+    /** Игроки в очереди на кит (без self). */
+    public List<Player> kitQueue(String kit, Player self) {
+        List<Player> out = new ArrayList<>();
+        for (Iterator<Map.Entry<UUID, String>> it = kitQueue.entrySet().iterator(); it.hasNext(); ) {
+            Map.Entry<UUID, String> e = it.next();
+            if (!validQueued(e)) {
+                it.remove();
+                continue;
+            }
+            if (!e.getValue().equalsIgnoreCase(kit)) continue;
+            if (self != null && e.getKey().equals(self.getUniqueId())) continue;
+            out.add(pl(e.getKey()));
+        }
+        return out;
+    }
+
+    public int queueCount(String kit, Player self) {
+        return kitQueue(kit, self).size();
     }
 
     // ===================== запуск дуэли =====================
@@ -217,8 +299,14 @@ public class DuelManager {
         byPlayer.put(b.getUniqueId(), d);
         queue.remove(a.getUniqueId());
         queue.remove(b.getUniqueId());
+        kitQueue.remove(a.getUniqueId());
+        kitQueue.remove(b.getUniqueId());
         requests.remove(a.getUniqueId());
         requests.remove(b.getUniqueId());
+        removeRequestsFrom(a.getUniqueId());
+        removeRequestsFrom(b.getUniqueId());
+        plugin.getMenus().forget(a);
+        plugin.getMenus().forget(b);
 
         String text = barText(d);
         d.bars.put(d.a, a.createBossBar(text, 100));
@@ -294,8 +382,8 @@ public class DuelManager {
         }
         preload(d.level, d.arena.s1);
         preload(d.level, d.arena.s2);
-        d.snapshots.put(d.a, Snapshot.take(a));
-        d.snapshots.put(d.b, Snapshot.take(b));
+        if (!d.snapshots.containsKey(d.a)) d.snapshots.put(d.a, Snapshot.take(a));
+        if (!d.snapshots.containsKey(d.b)) d.snapshots.put(d.b, Snapshot.take(b));
         Player failed = null;
         if (!tp(a, d.arena.s1.at(d.level))) failed = a;
         else if (!tp(b, d.arena.s2.at(d.level))) failed = b;
@@ -362,20 +450,38 @@ public class DuelManager {
         deleteWorldAsync(d.worldName);
     }
 
+    /** Сытость 20/20. Названия методов PlayerFood отличаются в ядрах (setFood / setLevel), поэтому через рефлексию. */
+    private static void feed(Player p) {
+        Object f = p.getFoodData();
+        if (f == null) return;
+        for (String n : new String[]{"setFood", "setLevel"}) {
+            try {
+                f.getClass().getMethod(n, int.class, float.class).invoke(f, 20, 20f);
+                return;
+            } catch (NoSuchMethodException ignored) {
+            } catch (Throwable t) {
+                return;
+            }
+        }
+        try {
+            f.getClass().getMethod("setFood", int.class).invoke(f, 20);
+        } catch (Throwable ignored) {
+        }
+    }
+
     private void prepare(Player p, Duel d) {
         if (d.kit != null) plugin.getKits().apply(p, d.kit);
         p.setGamemode(0);
         p.removeAllEffects();
         p.setHealth(p.getMaxHealth());
-        p.getFoodData().setLevel(20, 20f);
+        feed(p);
         p.setImmobile(true);
     }
 
     // ===================== боссбар =====================
 
     private String barText(Duel d) {
-        if (d.countdown <= 0) return "§eЗагрузка карты...";
-        return "§6" + d.nameA + " §7vs §6" + d.nameB + " §8| §eДуэль начнётся через §f" + d.countdown + " §eсек";
+        return "§eДуэль начнётся через §f" + Math.max(1, d.countdown) + " §eсек";
     }
 
     private void updateBars(Duel d) {
@@ -402,6 +508,37 @@ public class DuelManager {
         int minAfter = Math.max(1, cfg().getInt("settings.min-countdown-after-teleport", 3));
         long timeout = cfg().getInt("settings.prepare-timeout", 60) * 1000L;
         for (Duel d : new ArrayList<>(duels.values())) {
+            try {
+                tickOne(d, tpBefore, minAfter, timeout);
+            } catch (Throwable t) {
+                plugin.getLogger().error("Ошибка в дуэли " + d.id + ", она отменена: " + t);
+                t.printStackTrace();
+                emergency(d);
+            }
+        }
+    }
+
+    /** Аварийная отмена: вернуть игроков, снять заморозку, убрать боссбар и копию мира. */
+    private void emergency(Duel d) {
+        d.aborted = true;
+        try { removeBars(d); } catch (Throwable ignored) { }
+        for (UUID u : new UUID[]{d.a, d.b}) {
+            Player p = pl(u);
+            if (p != null && p.isOnline()) {
+                try { p.setImmobile(false); } catch (Throwable ignored) { }
+                try {
+                    if (d.snapshots.containsKey(u)) restore(p, d);
+                } catch (Throwable ignored) { }
+                p.sendMessage("§6[Дуэль] §cОшибка при запуске дуэли, она отменена.");
+            }
+            byPlayer.remove(u);
+        }
+        duels.remove(d.id);
+        try { discardWorld(d); } catch (Throwable t) { deleteWorldAsync(d.worldName); }
+    }
+
+    private void tickOne(Duel d, int tpBefore, int minAfter, long timeout) {
+        {
             Player a = pl(d.a);
             Player b = pl(d.b);
             switch (d.state) {
@@ -489,6 +626,8 @@ public class DuelManager {
     public void forfeit(Player p, boolean quitting) {
         leaveQueue(p);
         requests.remove(p.getUniqueId());
+        removeRequestsFrom(p.getUniqueId());
+        plugin.getMenus().forget(p);
         Duel d = getDuel(p);
         if (d == null) return;
         if (d.state == Duel.State.PREPARING) {
@@ -515,7 +654,7 @@ public class DuelManager {
         p.setImmobile(false);
         p.removeAllEffects();
         p.setHealth(p.getMaxHealth());
-        p.getFoodData().setLevel(20, 20f);
+        feed(p);
         boolean restoreInv = d.kit != null || cfg().getBoolean("settings.restore-own-gear", true);
         if (s != null) {
             if (restoreInv) s.restoreInventory(p);

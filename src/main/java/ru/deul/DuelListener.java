@@ -12,6 +12,10 @@ import cn.nukkit.event.block.BlockPlaceEvent;
 import cn.nukkit.event.block.BlockSpreadEvent;
 import cn.nukkit.event.entity.EntityDamageEvent;
 import cn.nukkit.event.entity.EntityExplodeEvent;
+import cn.nukkit.event.inventory.InventoryTransactionEvent;
+import cn.nukkit.inventory.transaction.action.InventoryAction;
+import cn.nukkit.inventory.transaction.action.SlotChangeAction;
+import ru.deul.gui.FakeInventory;
 import cn.nukkit.event.player.PlayerBucketEmptyEvent;
 import cn.nukkit.event.player.PlayerBucketFillEvent;
 import cn.nukkit.event.player.PlayerCommandPreprocessEvent;
@@ -136,6 +140,24 @@ public class DuelListener implements Listener {
         if (!lethal) return;
         e.setCancelled();
         plugin.getDuels().end(d, d.other(p.getUniqueId()), p.getName() + " повержен");
+    }
+
+    /** Меню дуэлей: предметы вынуть нельзя, клик по слоту = нажатие кнопки. */
+    @EventHandler
+    public void onTx(InventoryTransactionEvent e) {
+        final Player p = e.getTransaction().getSource();
+        for (InventoryAction act : e.getTransaction().getActions()) {
+            if (act instanceof SlotChangeAction && ((SlotChangeAction) act).getInventory() instanceof FakeInventory) {
+                SlotChangeAction sca = (SlotChangeAction) act;
+                final FakeInventory fi = (FakeInventory) sca.getInventory();
+                if (fi.isLocked(sca.getSlot())) {
+                    e.setCancelled(true);
+                    final int slot = sca.getSlot();
+                    plugin.getServer().getScheduler().scheduleDelayedTask(plugin, () -> fi.click(p, slot), 1);
+                    return;
+                }
+            }
+        }
     }
 
     @EventHandler

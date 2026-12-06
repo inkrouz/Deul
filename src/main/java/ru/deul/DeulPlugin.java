@@ -4,6 +4,7 @@ import cn.nukkit.command.Command;
 import cn.nukkit.command.CommandSender;
 import cn.nukkit.plugin.PluginBase;
 import cn.nukkit.scheduler.Task;
+import ru.deul.gui.FakeInventory;
 
 public class DeulPlugin extends PluginBase {
 
@@ -12,6 +13,7 @@ public class DeulPlugin extends PluginBase {
     private KitManager kits;
     private DuelManager duels;
     private DuelCommand commands;
+    private DuelMenus menus;
 
     public static DeulPlugin getInstance() { return instance; }
 
@@ -21,10 +23,14 @@ public class DeulPlugin extends PluginBase {
 
     public DuelManager getDuels() { return duels; }
 
+    public DuelMenus getMenus() { return menus; }
+
     @Override
     public void onEnable() {
         instance = this;
         saveDefaultConfig();
+        FakeInventory.init(this);
+        menus = new DuelMenus(this);
         arenas = new ArenaManager(this);
         kits = new KitManager(this);
         duels = new DuelManager(this);
@@ -37,6 +43,12 @@ public class DeulPlugin extends PluginBase {
             @Override
             public void onRun(int currentTick) {
                 duels.tick();
+            }
+        }, 20);
+        getServer().getScheduler().scheduleRepeatingTask(this, new Task() {
+            @Override
+            public void onRun(int currentTick) {
+                menus.refresh();
             }
         }, 20);
         getLogger().info("Deul включён. Арен: " + arenas.all().size() + ", китов: " + kits.all().size());

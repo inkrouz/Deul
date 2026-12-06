@@ -31,8 +31,9 @@ public class DuelCommand {
     private void help(CommandSender s) {
         s.sendMessage("§6=== Deul ===");
         String[] h = {
-                "/duel <игрок> [арена|random] [кит|own] — вызвать на дуэль",
-                "/duel accept | deny — принять / отклонить вызов",
+                "/duel <игрок> — вызвать на дуэль (каждый со своей экипировкой)",
+                "/duel kit — меню китов: очередь, вызовы, принять / отказать",
+                "/duel accept [ник] | deny [ник] — принять / отклонить вызов",
                 "/duel queue [кит|own] — поиск дуэли, /duel leave — выйти / сдаться",
         };
         for (String x : h) s.sendMessage("§e" + x);
@@ -41,7 +42,7 @@ public class DuelCommand {
                     "/duel setlobby — лобби (возврат после дуэли)",
                     "/duel arena create <имя> [папка_мира] | delete <имя> | list | toggle <имя>",
                     "/duel arena setspawn1 <имя> | setspawn2 <имя> — точки спавна",
-                    "/duel kit save <имя> (из твоего инвентаря) | delete <имя> | list",
+                    "/duel kit save <имя> (из твоего инвентаря) | delete <имя> | list — управление китами",
                     "/duel stopall — завершить все дуэли, /duel reload",
             };
             for (String x : a) s.sendMessage("§b" + x);
@@ -65,12 +66,26 @@ public class DuelCommand {
                 return challenge(s, a[1], a.length > 2 ? a[2] : null, a.length > 3 ? a[3] : null);
             case "accept": {
                 if (!(s instanceof Player)) return true;
-                String e = dm.accept((Player) s);
+                Player me = (Player) s;
+                String e;
+                if (a.length > 1) {
+                    Player f = plugin.getServer().getPlayer(a[1]);
+                    e = f == null ? "Игрок не найден." : dm.acceptFrom(me, f.getUniqueId());
+                } else {
+                    e = dm.accept(me);
+                }
                 if (e != null) err(s, e);
                 return true;
             }
             case "deny": {
-                if (s instanceof Player) dm.deny((Player) s);
+                if (s instanceof Player) {
+                    if (a.length > 1) {
+                        Player f = plugin.getServer().getPlayer(a[1]);
+                        if (f != null) dm.denyFrom((Player) s, f.getUniqueId());
+                    } else {
+                        dm.deny((Player) s);
+                    }
+                }
                 return true;
             }
             case "queue": {
@@ -200,9 +215,14 @@ public class DuelCommand {
     }
 
     private boolean kit(CommandSender s, String[] a) {
+        // /duel kit — меню для всех игроков
+        if (a.length < 2) {
+            if (!(s instanceof Player)) { err(s, "Только для игрока."); return true; }
+            plugin.getMenus().openKits((Player) s);
+            return true;
+        }
         if (!admin(s)) return true;
         KitManager km = plugin.getKits();
-        if (a.length < 2) { help(s); return true; }
         switch (a[1].toLowerCase()) {
             case "list": {
                 if (km.all().isEmpty()) { s.sendMessage("Китов нет."); return true; }
