@@ -1,0 +1,18 @@
+name: Deul
+main: ru.deul.DeulPlugin
+version: "1.0.0"
+api: ["1.0.0"]
+author: Inkrouz
+description: Дуэли в одноразовых копиях карт, киты или своя экипировка
+commands:
+  duel:
+    description: Дуэли
+    usage: /duel help
+    aliases: [deul, duels]
+permissions:
+  duel.use:
+    description: Участие в дуэлях
+    default: true
+  duel.admin:
+    description: Управление аренами, китами, лобби
+    default: op

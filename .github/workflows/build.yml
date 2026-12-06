@@ -1,0 +1,27 @@
+name: Build
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+  issues: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Build
+        run: mvn -B -q package 2>&1 | tee build.log; exit ${PIPESTATUS[0]}
+      - name: Report build errors
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          grep -E "ERROR|error:" build.log | head -40 > errs.txt || true
+          gh issue create --title "Build failed ${GITHUB_SHA::7}" --body "$(cat errs.txt)" || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Deul
+          path: target/Deul.jar
