@@ -525,6 +525,21 @@ public class DuelManager {
         }
     }
 
+    private final Map<UUID, cn.nukkit.level.Position> deathSpots = new HashMap<>();
+
+    public void rememberDeath(Player p) {
+        deathSpots.put(p.getUniqueId(), p.getPosition().clone());
+    }
+
+    /** Где возродить игрока, умершего в дуэли (на арене); одноразово. */
+    public cn.nukkit.level.Position deathPosition(Player p) {
+        if (!inDuel(p)) {
+            deathSpots.remove(p.getUniqueId());
+            return null;
+        }
+        return deathSpots.remove(p.getUniqueId());
+    }
+
     public boolean isLoser(Player p) {
         Duel d = getDuel(p);
         return d != null && d.state == Duel.State.ENDING && d.winner != null && !d.winner.equals(p.getUniqueId());

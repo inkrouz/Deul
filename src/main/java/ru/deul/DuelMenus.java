@@ -35,8 +35,35 @@ public class DuelMenus {
 
     // ===================== предметы =====================
 
+    /** Предмет по современному названию (на ядре Ruppim старые числовые id не всегда рисуются), запасной вариант — числовой id. */
+    private static Item base(int id, int meta) {
+        String n;
+        switch (id * 100 + meta) {
+            case 16007: n = "gray_stained_glass_pane"; break;
+            case 16014: n = "red_stained_glass_pane"; break;
+            case 24114: n = "red_stained_glass"; break;
+            case 24105: n = "lime_stained_glass"; break;
+            case 16600: n = "barrier"; break;
+            case 26700: n = "iron_sword"; break;
+            case 26200: n = "arrow"; break;
+            case 39703: n = "player_head"; break;
+            default: n = null;
+        }
+        Item it = null;
+        if (n != null) {
+            try {
+                it = Item.fromString("minecraft:" + n);
+            } catch (Throwable ignored) {
+            }
+        }
+        if (it == null || it.isNull()) it = Item.get(id, meta, 1);
+        it = it.clone();
+        it.setCount(1);
+        return it;
+    }
+
     private static Item item(int id, int meta, String name, String... lore) {
-        Item it = Item.get(id, meta, 1);
+        Item it = base(id, meta);
         it.setCustomName("§r" + name);
         if (lore.length > 0) it.setLore(lore);
         return it;
@@ -47,16 +74,7 @@ public class DuelMenus {
     }
 
     private static Item glass(int meta, String name, String... lore) {
-        Item it;
-        try {
-            it = Item.get(241, meta, 1);
-            if (it == null || it.getId() == 0) it = Item.get(160, meta, 1);
-        } catch (Throwable t) {
-            it = Item.get(160, meta, 1);
-        }
-        it.setCustomName("§r" + name);
-        if (lore.length > 0) it.setLore(lore);
-        return it;
+        return item(241, meta, name, lore);
     }
 
     private static Item head(String nick, String... lore) {

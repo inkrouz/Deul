@@ -18,6 +18,8 @@ import cn.nukkit.inventory.transaction.action.InventoryAction;
 import cn.nukkit.inventory.transaction.action.SlotChangeAction;
 import ru.deul.gui.FakeInventory;
 import cn.nukkit.event.player.PlayerBucketEmptyEvent;
+import cn.nukkit.event.player.PlayerDeathEvent;
+import cn.nukkit.event.player.PlayerRespawnEvent;
 import cn.nukkit.event.player.PlayerBucketFillEvent;
 import cn.nukkit.event.player.PlayerCommandPreprocessEvent;
 import cn.nukkit.event.player.PlayerQuitEvent;
@@ -143,6 +145,31 @@ public class DuelListener implements Listener {
         plugin.getDuels().end(d, d.other(p.getUniqueId()), p.getName() + " повержен");
     }
 
+    /**
+     * Смерть, которая прошла мимо урона (/kill, kill() плагином): дуэль всё равно заканчивается сразу,
+     * вещи не выпадают (лут выбрасывает сама дуэль), игрок возрождается на арене.
+     */
+    @EventHandler(priority = EventPriority.HIGH)
+    public void onDeath(PlayerDeathEvent e) {
+        Player p = e.getEntity();
+        Duel d = plugin.getDuels().getDuel(p);
+        if (d == null) return;
+        e.setKeepInventory(true);
+        e.setKeepExperience(true);
+        e.setDrops(new Item[0]);
+        e.setDeathMessage("");
+        plugin.getDuels().rememberDeath(p);
+        if (d.state == Duel.State.ACTIVE) {
+            plugin.getDuels().end(d, d.other(p.getUniqueId()), p.getName() + " повержен");
+        }
+    }
+
+    @EventHandler(priority = EventPriority.HIGH)
+    public void onRespawn(PlayerRespawnEvent e) {
+        cn.nukkit.level.Position pos = plugin.getDuels().deathPosition(e.getPlayer());
+        if (pos != null) e.setRespawnPosition(pos);
+    }
+
     /** Проигравший не подбирает лут (в режиме своей экипировки). */
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onPickup(InventoryPickupItemEvent e) {
@@ -169,6 +196,7 @@ public class DuelListener implements Listener {
                         if (p.isOnline() && fi.isOpenBy(p)) {
                             fi.sendContents(p);
                             p.getInventory().sendContents(p);
+                            try { p.getCursorInventory().sendContents(p); } catch (Throwable ignored) { }
                         }
                     }, 1);
                     return;
