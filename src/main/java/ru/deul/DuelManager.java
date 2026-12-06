@@ -2,6 +2,7 @@ package ru.deul;
 
 import cn.nukkit.Player;
 import cn.nukkit.Server;
+import cn.nukkit.event.player.PlayerTeleportEvent;
 import cn.nukkit.level.Level;
 import cn.nukkit.level.Location;
 import cn.nukkit.scheduler.Task;
@@ -84,6 +85,9 @@ public class DuelManager {
 
     public Collection<Duel> getDuels() { return duels.values(); }
 
+    /** Мир — копия арены для дуэли. */
+    public boolean isDuelLevel(Level l) { return l != null && l.getFolderName().startsWith("duel_"); }
+
     public Location getLobby() {
         if (!cfg().exists("lobby.world")) return null;
         String w = cfg().getString("lobby.world");
@@ -116,6 +120,7 @@ public class DuelManager {
         if (inDuel(to)) return to.getName() + " уже в дуэли.";
         if (kit != null && plugin.getKits().get(kit) == null) return "Кит не найден: " + kit;
         if (arena != null && plugin.getArenas().get(arena) == null) return "Арена не найдена: " + arena;
+        if (plugin.getArenas().ready().isEmpty()) return "Нет готовых арен.";
         Request r = new Request();
         r.from = from.getUniqueId();
         r.fromName = from.getName();
@@ -125,8 +130,8 @@ public class DuelManager {
         r.expires = System.currentTimeMillis() + cfg().getInt("settings.request-timeout", 30) * 1000L;
         requests.put(to.getUniqueId(), r);
         to.sendMessage("§6[Дуэль] §e" + from.getName() + " §7вызывает тебя на дуэль. Экипировка: §f"
-                + (kit == null ? "своя" : kit) + "§7. §a/duel accept §7или §c/duel deny");
-        plugin.getGui().showIncoming(to, r);
+                + (kit == null ? "своя" : kit) + "§7.");
+        to.sendMessage("§6[Дуэль] §a/duel accept §7— принять, §c/duel deny §7— отклонить §8(" + cfg().getInt("settings.request-timeout", 30) + " сек)");
         return null;
     }
 
@@ -204,6 +209,9 @@ public class DuelManager {
         final Duel d = new Duel(String.valueOf(++counter), arena, kit, getMode(modeId).getId(),
                 a.getUniqueId(), a.getName(), b.getUniqueId(), b.getName());
         d.worldName = "duel_" + arena.name.toLowerCase() + "_" + d.id + "_" + (System.currentTimeMillis() % 100000);
+        d.total = Math.max(5, cfg().getInt("settings.prepare-seconds", 15));
+        d.countdown = d.total;
+        d.createdMillis = System.currentTimeMillis();
         duels.put(d.id, d);
         byPlayer.put(a.getUniqueId(), d);
         byPlayer.put(b.getUniqueId(), d);
@@ -212,9 +220,9 @@ public class DuelManager {
         requests.remove(a.getUniqueId());
         requests.remove(b.getUniqueId());
 
-        String msg = "§6[Дуэль] §7Создаю копию арены §f" + arena.name + "§7...";
-        a.sendMessage(msg);
-        b.sendMessage(msg);
+        String text = barText(d);
+        d.bars.put(d.a, a.createBossBar(text, 100));
+        d.bars.put(d.b, b.createBossBar(text, 100));
 
         Level t = srv().getLevelByName(arena.template);
         if (t != null) t.save(true);
@@ -238,6 +246,7 @@ public class DuelManager {
         return null;
     }
 
+    /** Копия готова: загружаем мир и чанки спавнов. Телепорт — позже, из tick(). */
     private void onCopied(Duel d, boolean ok) {
         Player a = pl(d.a);
         Player b = pl(d.b);
@@ -257,21 +266,79 @@ public class DuelManager {
             deleteWorldAsync(d.worldName);
             return;
         }
+        preload(d.level, d.arena.s1);
+        preload(d.level, d.arena.s2);
+        d.mapReady = true;
+    }
+
+    private void preload(Level lv, Spawn sp) {
+        int cx = (int) Math.floor(sp.x) >> 4;
+        int cz = (int) Math.floor(sp.z) >> 4;
+        for (int dx = -2; dx <= 2; dx++) {
+            for (int dz = -2; dz <= 2; dz++) {
+                try {
+                    lv.loadChunk(cx + dx, cz + dz, true);
+                } catch (Throwable ignored) { }
+            }
+        }
+    }
+
+    /** Телепорт обоих на копию. false — дуэль отменена. */
+    private boolean teleportPlayers(Duel d) {
+        Player a = pl(d.a);
+        Player b = pl(d.b);
+        if (a == null || b == null || !a.isOnline() || !b.isOnline()) {
+            abortPrepare(d, "Игрок вышел.");
+            discardWorld(d);
+            return false;
+        }
+        preload(d.level, d.arena.s1);
+        preload(d.level, d.arena.s2);
         d.snapshots.put(d.a, Snapshot.take(a));
         d.snapshots.put(d.b, Snapshot.take(b));
+        Player failed = null;
+        if (!tp(a, d.arena.s1.at(d.level))) failed = a;
+        else if (!tp(b, d.arena.s2.at(d.level))) failed = b;
+        if (failed != null) {
+            plugin.getLogger().warning("Дуэль " + d.id + ": не удалось телепортировать " + failed.getName()
+                    + " на арену " + d.arena.name + ". Телепорт отменён другим плагином или мировой границей, "
+                    + "либо спавн вне границы мира.");
+            for (UUID u : new UUID[]{d.a, d.b}) {
+                Player p = pl(u);
+                if (p != null && d.snapshots.containsKey(u)) restore(p, d);
+            }
+            abortPrepare(d, "Не удалось телепортировать на арену. Сообщи админу.");
+            discardWorld(d);
+            return false;
+        }
         prepare(a, d);
         prepare(b, d);
-        a.teleport(d.arena.s1.at(d.level));
-        b.teleport(d.arena.s2.at(d.level));
-        d.state = Duel.State.COUNTDOWN;
-        d.countdown = Math.max(1, cfg().getInt("settings.countdown", 5));
         String info = "§6[Дуэль] §e" + d.nameA + " §7vs §e" + d.nameB + " §8| §7Карта: §f" + d.arena.name
                 + " §8| §7Экипировка: §f" + d.loadoutName();
         a.sendMessage(info);
         b.sendMessage(info);
+        return true;
+    }
+
+    private boolean tp(Player p, Location loc) {
+        boolean r;
+        try {
+            r = p.teleport(loc, PlayerTeleportEvent.TeleportCause.PLUGIN);
+        } catch (Throwable t) {
+            plugin.getLogger().error("Ошибка телепорта " + p.getName() + ": " + t);
+            return false;
+        }
+        if (!r || p.getLevel() != loc.getLevel()) {
+            plugin.getLogger().warning("Телепорт " + p.getName() + " не удался (результат: " + r + ", цель: "
+                    + loc.getLevel().getFolderName() + " " + (int) loc.x + " " + (int) loc.y + " " + (int) loc.z
+                    + ", сейчас в мире: " + p.getLevel().getFolderName() + ")");
+            return false;
+        }
+        return true;
     }
 
     private void abortPrepare(Duel d, String reason) {
+        removeBars(d);
         for (UUID u : new UUID[]{d.a, d.b}) {
             byPlayer.remove(u);
             Player p = pl(u);
@@ -279,6 +346,20 @@ public class DuelManager {
         }
         d.aborted = true;
         duels.remove(d.id);
+    }
+
+    /** Выгрузить и удалить копию мира (если она уже загружена). */
+    private void discardWorld(Duel d) {
+        Level lv = d.level;
+        if (lv != null) {
+            Location lobby = getLobby();
+            for (Player p : new ArrayList<>(lv.getPlayers().values())) {
+                p.teleport(lobby != null ? lobby : srv().getDefaultLevel().getSafeSpawn());
+            }
+            srv().unloadLevel(lv, true);
+            d.level = null;
+        }
+        deleteWorldAsync(d.worldName);
     }
 
     private void prepare(Player p, Duel d) {
@@ -290,20 +371,59 @@ public class DuelManager {
         p.setImmobile(true);
     }
 
+    // ===================== боссбар =====================
+
+    private String barText(Duel d) {
+        if (d.countdown <= 0) return "§eЗагрузка карты...";
+        return "§6" + d.nameA + " §7vs §6" + d.nameB + " §8| §eДуэль начнётся через §f" + d.countdown + " §eсек";
+    }
+
+    private void updateBars(Duel d) {
+        String text = barText(d);
+        int pct = Math.max(1, Math.min(100, d.total <= 0 ? 100 : d.countdown * 100 / d.total));
+        for (Map.Entry<UUID, Long> e : d.bars.entrySet()) {
+            Player p = pl(e.getKey());
+            if (p != null) p.updateBossBar(text, pct, e.getValue());
+        }
+    }
+
+    private void removeBars(Duel d) {
+        for (Map.Entry<UUID, Long> e : d.bars.entrySet()) {
+            Player p = pl(e.getKey());
+            if (p != null) p.removeBossBar(e.getValue());
+        }
+        d.bars.clear();
+    }
+
     // ===================== тик (раз в секунду) =====================
 
     public void tick() {
+        int tpBefore = cfg().getInt("settings.teleport-seconds-before-start", 5);
+        int minAfter = Math.max(1, cfg().getInt("settings.min-countdown-after-teleport", 3));
+        long timeout = cfg().getInt("settings.prepare-timeout", 60) * 1000L;
         for (Duel d : new ArrayList<>(duels.values())) {
             Player a = pl(d.a);
             Player b = pl(d.b);
             switch (d.state) {
-                case COUNTDOWN:
-                    if (d.countdown > 0) {
-                        for (Player p : new Player[]{a, b}) {
-                            if (p != null) p.sendTitle("§e" + d.countdown, "§7приготовься", 0, 25, 0);
+                case PREPARING:
+                case COUNTDOWN: {
+                    if (d.state == Duel.State.PREPARING) {
+                        if (System.currentTimeMillis() - d.createdMillis > timeout) {
+                            abortPrepare(d, "Карта не загрузилась вовремя.");
+                            discardWorld(d);
+                            break;
                         }
+                        if (d.mapReady && d.countdown <= tpBefore) {
+                            if (!teleportPlayers(d)) break;
+                            d.state = Duel.State.COUNTDOWN;
+                            d.countdown = Math.max(d.countdown, minAfter);
+                        }
+                    }
+                    if (d.countdown > 0) {
+                        updateBars(d);
                         d.countdown--;
-                    } else {
+                    } else if (d.state == Duel.State.COUNTDOWN) {
+                        removeBars(d);
                         d.state = Duel.State.ACTIVE;
                         d.startMillis = System.currentTimeMillis();
                         for (Player p : new Player[]{a, b}) {
@@ -314,9 +434,12 @@ public class DuelManager {
                         }
                         getMode(d.modeId).onStart(d);
                         plugin.getServer().getPluginManager().callEvent(new DuelStartEvent(d));
+                    } else {
+                        updateBars(d);   // карта ещё грузится
                     }
                     break;
-                case ACTIVE:
+                }
+                case ACTIVE: {
                     int max = cfg().getInt("settings.max-duel-seconds", 600);
                     long el = (System.currentTimeMillis() - d.startMillis) / 1000L;
                     if (max > 0 && el >= max) {
@@ -326,6 +449,7 @@ public class DuelManager {
                         for (Player p : new Player[]{a, b}) if (p != null) p.sendPopup("§7" + t);
                     }
                     break;
+                }
                 case ENDING:
                     if (--d.endLeft <= 0) finish(d, false);
                     break;
@@ -339,6 +463,7 @@ public class DuelManager {
     /** Закончить бой. winner = null → ничья. */
     public void end(Duel d, UUID winner, String reason) {
         if (d.state == Duel.State.ENDING) return;
+        removeBars(d);
         d.state = Duel.State.ENDING;
         d.winner = winner;
         d.endLeft = Math.max(1, cfg().getInt("settings.end-delay", 3));
@@ -368,12 +493,14 @@ public class DuelManager {
         if (d == null) return;
         if (d.state == Duel.State.PREPARING) {
             d.aborted = true;
+            removeBars(d);
             UUID o = d.other(p.getUniqueId());
             byPlayer.remove(p.getUniqueId());
             byPlayer.remove(o);
             duels.remove(d.id);
             Player op = pl(o);
             if (op != null) op.sendMessage("§6[Дуэль] §cСоперник вышел, дуэль отменена.");
+            if (d.mapReady) discardWorld(d);   // если карта ещё копируется — уберёт onCopied
             return;
         }
         if (d.state != Duel.State.ENDING) {
@@ -441,6 +568,7 @@ public class DuelManager {
     public void shutdown() {
         for (Duel d : new ArrayList<>(duels.values())) {
             d.aborted = true;
+            removeBars(d);
             d.snapshots.keySet().forEach(u -> {
                 Player p = pl(u);
                 if (p != null) restore(p, d);

@@ -11,7 +11,6 @@ public class DeulPlugin extends PluginBase {
     private ArenaManager arenas;
     private KitManager kits;
     private DuelManager duels;
-    private DuelGui gui;
     private DuelCommand commands;
 
     public static DeulPlugin getInstance() { return instance; }
@@ -21,8 +20,6 @@ public class DeulPlugin extends PluginBase {
     public KitManager getKits() { return kits; }
 
     public DuelManager getDuels() { return duels; }
-
-    public DuelGui getGui() { return gui; }
 
     @Override
     public void onEnable() {
@@ -34,9 +31,7 @@ public class DeulPlugin extends PluginBase {
         arenas.load();
         kits.load();
         duels.cleanupLeftovers();
-        gui = new DuelGui(this);
         commands = new DuelCommand(this);
-        getServer().getPluginManager().registerEvents(gui, this);
         getServer().getPluginManager().registerEvents(new DuelListener(this), this);
         getServer().getScheduler().scheduleRepeatingTask(this, new Task() {
             @Override

@@ -19,12 +19,16 @@ public class Duel {
     public String worldName;
     public Level level;
     public State state = State.PREPARING;
-    public int countdown;
+    public int countdown;            // секунд до начала боя
+    public int total;                // сколько всего секунд длится подготовка
+    public boolean mapReady;         // копия карты создана и загружена
+    public long createdMillis;
     public int endLeft;
     public long startMillis;
     public boolean aborted;
     public UUID winner;
     public final Map<UUID, Snapshot> snapshots = new HashMap<>();
+    public final Map<UUID, Long> bars = new HashMap<>();   // id боссбаров игроков
 
     public Duel(String id, Arena arena, Kit kit, String modeId, UUID a, String nameA, UUID b, String nameB) {
         this.id = id;

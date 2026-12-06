@@ -18,8 +18,12 @@ public class DuelCommand {
 
     private void err(CommandSender s, String t) { s.sendMessage("§c" + t); }
 
+    private static boolean isAdmin(CommandSender s) {
+        return s.isOp() || s.hasPermission("duel.admin");
+    }
+
     private boolean admin(CommandSender s) {
-        if (s.hasPermission("duel.admin")) return true;
+        if (isAdmin(s)) return true;
         err(s, "Нет прав.");
         return false;
     }
@@ -27,13 +31,12 @@ public class DuelCommand {
     private void help(CommandSender s) {
         s.sendMessage("§6=== Deul ===");
         String[] h = {
-                "/duel — меню",
-                "/duel challenge <игрок> [арена|random] [кит|own] — вызвать",
+                "/duel <игрок> [арена|random] [кит|own] — вызвать на дуэль",
                 "/duel accept | deny — принять / отклонить вызов",
                 "/duel queue [кит|own] — поиск дуэли, /duel leave — выйти / сдаться",
         };
         for (String x : h) s.sendMessage("§e" + x);
-        if (s.hasPermission("duel.admin")) {
+        if (isAdmin(s)) {
             String[] a = {
                     "/duel setlobby — лобби (возврат после дуэли)",
                     "/duel arena create <имя> [папка_мира] | delete <имя> | list | toggle <имя>",
@@ -47,8 +50,7 @@ public class DuelCommand {
 
     public boolean handle(CommandSender s, String[] a) {
         if (a.length == 0) {
-            if (s instanceof Player) plugin.getGui().openMain((Player) s);
-            else help(s);
+            help(s);
             return true;
         }
         String sub = a[0].toLowerCase();
@@ -58,17 +60,9 @@ public class DuelCommand {
                 help(s);
                 return true;
             case "challenge":
-            case "vs": {
-                if (!(s instanceof Player)) { err(s, "Только для игрока."); return true; }
-                if (a.length < 2) { err(s, "/duel challenge <игрок> [арена|random] [кит|own]"); return true; }
-                Player t = plugin.getServer().getPlayer(a[1]);
-                if (t == null) { err(s, "Игрок не найден."); return true; }
-                String arena = a.length > 2 && !a[2].equalsIgnoreCase("random") ? a[2] : null;
-                String kit = a.length > 3 && !a[3].equalsIgnoreCase("own") ? a[3] : null;
-                String e = dm.sendRequest((Player) s, t, arena, kit, null);
-                if (e != null) err(s, e); else ok(s, "Вызов отправлен.");
-                return true;
-            }
+            case "vs":
+                if (a.length < 2) { err(s, "/duel <игрок> [арена|random] [кит|own]"); return true; }
+                return challenge(s, a[1], a.length > 2 ? a[2] : null, a.length > 3 ? a[3] : null);
             case "accept": {
                 if (!(s instanceof Player)) return true;
                 String e = dm.accept((Player) s);
@@ -122,10 +116,26 @@ public class DuelCommand {
                 ok(s, "Перезагружено.");
                 return true;
             }
-            default:
+            default: {
+                // /duel <игрок> [арена|random] [кит|own]
+                if (s instanceof Player && plugin.getServer().getPlayer(a[0]) != null) {
+                    return challenge(s, a[0], a.length > 1 ? a[1] : null, a.length > 2 ? a[2] : null);
+                }
                 help(s);
                 return true;
+            }
         }
+    }
+
+    private boolean challenge(CommandSender s, String target, String arenaArg, String kitArg) {
+        if (!(s instanceof Player)) { err(s, "Только для игрока."); return true; }
+        Player t = plugin.getServer().getPlayer(target);
+        if (t == null) { err(s, "Игрок не найден."); return true; }
+        String arena = arenaArg != null && !arenaArg.equalsIgnoreCase("random") ? arenaArg : null;
+        String kit = kitArg != null && !kitArg.equalsIgnoreCase("own") ? kitArg : null;
+        String e = plugin.getDuels().sendRequest((Player) s, t, arena, kit, null);
+        if (e != null) err(s, e); else ok(s, "Вызов отправлен игроку " + t.getName() + ".");
+        return true;
     }
 
     private boolean arena(CommandSender s, String[] a) {

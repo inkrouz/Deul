@@ -4,10 +4,22 @@ import cn.nukkit.Player;
 import cn.nukkit.event.EventHandler;
 import cn.nukkit.event.EventPriority;
 import cn.nukkit.event.Listener;
+import cn.nukkit.event.block.BlockBreakEvent;
+import cn.nukkit.event.block.BlockBurnEvent;
+import cn.nukkit.event.block.BlockFromToEvent;
+import cn.nukkit.event.block.BlockIgniteEvent;
+import cn.nukkit.event.block.BlockPlaceEvent;
+import cn.nukkit.event.block.BlockSpreadEvent;
 import cn.nukkit.event.entity.EntityDamageEvent;
+import cn.nukkit.event.entity.EntityExplodeEvent;
+import cn.nukkit.event.player.PlayerBucketEmptyEvent;
+import cn.nukkit.event.player.PlayerBucketFillEvent;
 import cn.nukkit.event.player.PlayerCommandPreprocessEvent;
 import cn.nukkit.event.player.PlayerQuitEvent;
+import cn.nukkit.item.Item;
+import cn.nukkit.level.Level;
 
+import java.util.ArrayList;
 import java.util.List;
 
 public class DuelListener implements Listener {
@@ -17,6 +29,96 @@ public class DuelListener implements Listener {
     public DuelListener(DeulPlugin plugin) {
         this.plugin = plugin;
     }
+
+    // ===================== защита карты (только PvP) =====================
+
+    private boolean protect() {
+        return plugin.getConfig().getBoolean("protect.enabled", true);
+    }
+
+    /** Действие происходит в дуэли: игрок дуэлянт или мир — копия арены. */
+    private boolean inDuelArea(Player p, Level level) {
+        if (p != null && plugin.getDuels().inDuel(p)) return true;
+        return plugin.getDuels().isDuelLevel(level);
+    }
+
+    /** Кастомный предмет (трапка и т.п.): с названием или с одним из тегов из config. */
+    private boolean isCustom(Item it) {
+        if (it == null || ItemData.isEmpty(it)) return false;
+        if (!plugin.getConfig().getBoolean("protect.allow-custom-items", true)) return false;
+        if (it.hasCustomName()) return true;
+        if (it.hasCompoundTag()) {
+            for (String k : plugin.getConfig().getStringList("protect.custom-nbt-keys")) {
+                if (it.getNamedTag().contains(k)) return true;
+            }
+        }
+        return false;
+    }
+
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onBreak(BlockBreakEvent e) {
+        if (!protect()) return;
+        if (inDuelArea(e.getPlayer(), e.getBlock().getLevel())) e.setCancelled();
+    }
+
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onPlace(BlockPlaceEvent e) {
+        if (!protect()) return;
+        if (!inDuelArea(e.getPlayer(), e.getBlock().getLevel())) return;
+        if (isCustom(e.getItem())) return;
+        e.setCancelled();
+    }
+
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onBucketEmpty(PlayerBucketEmptyEvent e) {
+        if (!protect()) return;
+        if (!inDuelArea(e.getPlayer(), e.getBlockClicked().getLevel())) return;
+        if (isCustom(e.getBucket())) return;
+        e.setCancelled();
+    }
+
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onBucketFill(PlayerBucketFillEvent e) {
+        if (!protect()) return;
+        if (!inDuelArea(e.getPlayer(), e.getBlockClicked().getLevel())) return;
+        if (isCustom(e.getBucket())) return;
+        e.setCancelled();
+    }
+
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onIgnite(BlockIgniteEvent e) {
+        if (!protect()) return;
+        if (plugin.getDuels().isDuelLevel(e.getBlock().getLevel())) e.setCancelled();
+    }
+
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onBurn(BlockBurnEvent e) {
+        if (!protect()) return;
+        if (plugin.getDuels().isDuelLevel(e.getBlock().getLevel())) e.setCancelled();
+    }
+
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onSpread(BlockSpreadEvent e) {
+        if (!protect()) return;
+        if (plugin.getDuels().isDuelLevel(e.getBlock().getLevel())) e.setCancelled();
+    }
+
+    /** Жидкости не растекаются. */
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onFlow(BlockFromToEvent e) {
+        if (!protect()) return;
+        if (plugin.getDuels().isDuelLevel(e.getBlock().getLevel())) e.setCancelled();
+    }
+
+    /** Взрывы не ломают блоки карты (урон по игрокам остаётся). */
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onExplode(EntityExplodeEvent e) {
+        if (!protect()) return;
+        if (e.getEntity() == null || !plugin.getDuels().isDuelLevel(e.getEntity().getLevel())) return;
+        e.setBlockList(new ArrayList<>());
+    }
+
+    // ===================== бой =====================
 
     /** Смерть в дуэли не происходит: смертельный урон отменяется и дуэль заканчивается. */
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
@@ -44,7 +146,7 @@ public class DuelListener implements Listener {
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onCommand(PlayerCommandPreprocessEvent e) {
         Player p = e.getPlayer();
-        if (!plugin.getDuels().inDuel(p) || p.hasPermission("duel.admin")) return;
+        if (!plugin.getDuels().inDuel(p) || p.isOp() || p.hasPermission("duel.admin")) return;
         String m = e.getMessage();
         if (!m.startsWith("/")) return;
         String cmd = m.substring(1).split(" ")[0].toLowerCase();
